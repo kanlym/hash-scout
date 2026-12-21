@@ -14,6 +14,7 @@ import burp.hashid.detect.ValueAnalyzer
 import burp.hashid.lookup.LookupResult
 import burp.hashid.lookup.Md5DecryptNetProvider
 import burp.hashid.settings.ExtensionSettings
+import burp.hashid.settings.SettingsChangeBus
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -110,6 +111,7 @@ class HashAnalysisPanel(
     private var currentCrackCancellation: AtomicBoolean? = null
     private var currentAnalysisWorker: SwingWorker<*, *>? = null
     private val statusLabel = JLabel(" ")
+    private val unsubscribeSettingsChanges = SettingsChangeBus.subscribe { onSettingsChanged() }
 
     init {
         border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
@@ -140,7 +142,9 @@ class HashAnalysisPanel(
         crackRow.add(crackButton)
         crackRow.add(haltButton)
         crackRow.add(lookupButton)
-        val settingsButton = JButton("Settings...").apply { addActionListener { openSettings() } }
+        val settingsButton = JButton("Settings...").apply {
+            addActionListener { api.userInterface().openSettingsWindow() }
+        }
         crackRow.add(settingsButton)
         crackRow.add(extraOptionsButton)
         bottom.add(crackRow)
@@ -297,14 +301,12 @@ class HashAnalysisPanel(
         }
     }
 
-    private fun openSettings() {
-        val owner = SwingUtilities.getWindowAncestor(this)
-        SettingsDialog(
-            owner,
-            api,
-            onWordlistChosen = { path -> wordlistField.text = path },
-            onApiKeyChanged = { refreshLookupButtonVisibility() },
-        ).isVisible = true
+    /** Called when the wordlist path or API key changes from Hash Scout's panel in Burp's native Settings window. */
+    private fun onSettingsChanged() {
+        if (wordlistField.text.isBlank()) {
+            ExtensionSettings.getWordlistPath(api)?.takeIf { File(it).isFile }?.let { wordlistField.text = it }
+        }
+        refreshLookupButtonVisibility()
     }
 
     private fun refreshLookupButtonVisibility() {
@@ -633,10 +635,12 @@ class HashAnalysisPanel(
         recoveredPasswordRow.isVisible = false
     }
 
+    /** Called when this panel's window closes (context-menu dialogs only; the suite tab's lives for the extension's lifetime). */
     fun cancelRunningTasks() {
         currentCrackCancellation?.set(true)
         currentCrackWorker?.cancel(true)
         currentAnalysisWorker?.cancel(true)
+        unsubscribeSettingsChanges()
     }
 
     private fun appendResult(line: String) {

@@ -4,6 +4,7 @@ import burp.api.montoya.BurpExtension
 import burp.api.montoya.MontoyaApi
 import burp.hashid.ui.HashAnalysisPanel
 import burp.hashid.ui.HashCheckContextMenuProvider
+import burp.hashid.ui.HashScoutSettingsPanel
 import burp.hashid.ui.BackgroundTaskRegistry
 import burp.hashid.settings.ExtensionSettings
 
@@ -25,6 +26,7 @@ class HashIdExtension : BurpExtension {
         val tasks = BackgroundTaskRegistry()
         api.userInterface().registerSuiteTab(TAB_TITLE, HashAnalysisPanel(api, tasks = tasks))
         api.userInterface().registerContextMenuItemsProvider(HashCheckContextMenuProvider(api, tasks))
+        api.userInterface().registerSettingsPanel(HashScoutSettingsPanel(api))
 
         api.extension().registerUnloadingHandler {
             tasks.cancelAll()

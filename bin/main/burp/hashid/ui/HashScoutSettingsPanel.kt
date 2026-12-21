@@ -1,31 +1,29 @@
 package burp.hashid.ui
 
 import burp.api.montoya.MontoyaApi
+import burp.api.montoya.ui.settings.SettingsPanel
 import burp.hashid.settings.ExtensionSettings
+import burp.hashid.settings.SettingsChangeBus
 import burp.hashid.wordlist.CrackStationWordlist
 import java.awt.BorderLayout
 import java.awt.Desktop
-import java.awt.Dialog
 import java.awt.FlowLayout
 import java.awt.GridLayout
-import java.awt.Window
+import java.io.File
 import java.net.URI
 import javax.swing.BorderFactory
+import javax.swing.Box
+import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JCheckBox
-import javax.swing.JDialog
+import javax.swing.JComponent
 import javax.swing.JFileChooser
 import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JPasswordField
 
-class SettingsDialog(
-    owner: Window?,
-    private val api: MontoyaApi,
-    private val onWordlistChosen: (String) -> Unit,
-    private val onApiKeyChanged: () -> Unit,
-) : JDialog(owner, "Settings", Dialog.ModalityType.APPLICATION_MODAL) {
+class HashScoutSettingsPanel(private val api: MontoyaApi) : SettingsPanel {
 
     private val wordlistStatusLabel = JLabel()
     private val useWordlistButton = JButton("Use it")
@@ -33,28 +31,23 @@ class SettingsDialog(
     private val apiKeyStatusLabel = JLabel()
     private val persistApiKey = JCheckBox("Store key in this Burp project (project files are not encrypted)")
 
+    private val content: JComponent = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
+        add(section("CrackStation wordlist", buildWordlistPanel()))
+        add(Box.createVerticalStrut(10))
+        add(section("md5decrypt.net online lookup", buildApiKeyPanel()))
+        add(Box.createVerticalGlue())
+    }
+
     init {
-        layout = BorderLayout(8, 8)
-        val content = JPanel()
-        content.layout = javax.swing.BoxLayout(content, javax.swing.BoxLayout.Y_AXIS)
-        content.border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
-
-        content.add(section("CrackStation wordlist", buildWordlistPanel()))
-        content.add(javax.swing.Box.createVerticalStrut(10))
-        content.add(section("md5decrypt.net online lookup", buildApiKeyPanel()))
-
-        add(content, BorderLayout.CENTER)
-
-        val closeRow = JPanel(FlowLayout(FlowLayout.RIGHT))
-        closeRow.add(JButton("Close").apply { addActionListener { dispose() } })
-        add(closeRow, BorderLayout.SOUTH)
-
         refreshWordlistStatus()
         refreshApiKeyStatus()
-
-        pack()
-        setLocationRelativeTo(owner)
     }
+
+    override fun uiComponent(): JComponent = content
+
+    override fun keywords(): Set<String> = setOf("hash scout", "hash", "crack", "wordlist", "md5decrypt", "salt")
 
     private fun section(title: String, body: JPanel): JPanel {
         val panel = JPanel(BorderLayout())
@@ -65,7 +58,7 @@ class SettingsDialog(
 
     private fun buildWordlistPanel(): JPanel {
         val panel = JPanel()
-        panel.layout = javax.swing.BoxLayout(panel, javax.swing.BoxLayout.Y_AXIS)
+        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
 
         val statusRow = JPanel(FlowLayout(FlowLayout.LEFT))
         statusRow.add(wordlistStatusLabel)
@@ -75,9 +68,8 @@ class SettingsDialog(
         useWordlistButton.addActionListener {
             availableWordlist()?.let {
                 ExtensionSettings.setWordlistPath(api, it.absolutePath)
-                onWordlistChosen(it.absolutePath)
+                SettingsChangeBus.notifyChanged()
             }
-            dispose()
         }
         buttonRow.add(useWordlistButton)
         buttonRow.add(
@@ -90,10 +82,10 @@ class SettingsDialog(
                 addActionListener {
                     val chooser = JFileChooser(System.getProperty("user.home"))
                     chooser.fileSelectionMode = JFileChooser.FILES_ONLY
-                    if (chooser.showOpenDialog(this@SettingsDialog) == JFileChooser.APPROVE_OPTION) {
+                    if (chooser.showOpenDialog(content) == JFileChooser.APPROVE_OPTION) {
                         ExtensionSettings.setWordlistPath(api, chooser.selectedFile.absolutePath)
-                        onWordlistChosen(chooser.selectedFile.absolutePath)
-                        dispose()
+                        refreshWordlistStatus()
+                        SettingsChangeBus.notifyChanged()
                     }
                 }
             },
@@ -114,7 +106,7 @@ class SettingsDialog(
 
     private fun buildApiKeyPanel(): JPanel {
         val panel = JPanel()
-        panel.layout = javax.swing.BoxLayout(panel, javax.swing.BoxLayout.Y_AXIS)
+        panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
 
         val statusRow = JPanel(FlowLayout(FlowLayout.LEFT))
         statusRow.add(apiKeyStatusLabel)
@@ -137,12 +129,12 @@ class SettingsDialog(
                     val key = String(passwordChars).trim()
                     passwordChars.fill('\u0000')
                     if (key.isEmpty()) {
-                        JOptionPane.showMessageDialog(this@SettingsDialog, "Enter a key first, or use Clear to remove it.")
+                        JOptionPane.showMessageDialog(content, "Enter a key first, or use Clear to remove it.")
                         return@addActionListener
                     }
                     ExtensionSettings.setMd5DecryptApiKey(api, key, persistApiKey.isSelected)
                     refreshApiKeyStatus()
-                    onApiKeyChanged()
+                    SettingsChangeBus.notifyChanged()
                 }
             },
         )
@@ -153,7 +145,7 @@ class SettingsDialog(
                     apiKeyField.text = ""
                     persistApiKey.isSelected = false
                     refreshApiKeyStatus()
-                    onApiKeyChanged()
+                    SettingsChangeBus.notifyChanged()
                 }
             },
         )
@@ -184,7 +176,7 @@ class SettingsDialog(
     }
 
     private fun availableWordlist() =
-        ExtensionSettings.getWordlistPath(api)?.let { java.io.File(it) }?.takeIf { it.isFile }
+        ExtensionSettings.getWordlistPath(api)?.let { File(it) }?.takeIf { it.isFile }
             ?: CrackStationWordlist.findLocalWordlist()
 
     private fun openInBrowser(url: String) {
@@ -196,6 +188,6 @@ class SettingsDialog(
         } catch (_: Exception) {
             // fall through
         }
-        JOptionPane.showMessageDialog(this, "Open this URL yourself: $url")
+        JOptionPane.showMessageDialog(content, "Open this URL yourself: $url")
     }
 }
