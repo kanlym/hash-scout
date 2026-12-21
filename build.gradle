@@ -1,0 +1,61 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '2.1.10'
+}
+
+group = 'com.udhold'
+version = '0.2.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Provided by Burp at runtime; not bundled into the extension jar.
+    compileOnly 'net.portswigger.burp.extensions:montoya-api:2025.10'
+
+    // MD4 for NTLM hashing (not in the standard JCE provider set) and tiny JSON parsing
+    // for the one opt-in online-lookup provider. Both get shaded into the jar below.
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    implementation 'org.json:json:20261213'
+
+    testImplementation 'net.portswigger.burp.extensions:montoya-api:2025.10'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+jar {
+    archiveFileName = 'hash-scout.jar'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    manifest {
+        attributes(
+            'Implementation-Title': 'Hash Scout',
+            'Implementation-Version': project.version,
+        )
+    }
+    // Burp's JVM has no Kotlin stdlib of its own, so it must be shaded in.
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    // BouncyCastle's jar is signed. Repackaged into this fat jar, its signature no longer
+    // matches the archive, so the JVM refuses to define ANY class from the jar at all -
+    // Burp then reports "Extension class is not a recognized type" for the whole thing.
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/*.EC'
+    exclude 'META-INF/INDEX.LIST'
+}
+
+build.dependsOn test

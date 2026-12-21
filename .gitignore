@@ -1,0 +1,37 @@
+# Gradle and Kotlin build state
+.gradle/
+.kotlin/
+build/
+out/
+
+# Compiled JVM artifacts
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+hs_err_pid*
+
+# IDE metadata
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+local.properties
+
+# Burp project files can contain captured traffic and credentials
+*.burp
+*.burp.bak
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
+*~
