@@ -11,7 +11,7 @@ import burp.hashid.settings.ExtensionSettings
 class HashIdExtension : BurpExtension {
 
     companion object {
-        const val EXTENSION_NAME = "Hash Scout"
+        const val EXTENSION_NAME = "Hash Scout — Identifier & Cracker"
         const val TAB_TITLE = "Hash Scout"
 
         val EXTENSION_VERSION: String =

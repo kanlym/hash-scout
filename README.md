@@ -1,4 +1,4 @@
-# Hash Scout
+# Hash Scout — Identifier & Cracker
 
 A Burp Suite extension that spots hash-like values in requests and responses, unwraps them, and cracks them. 
 You can opt for local cracking via wordlist or send them remotely to md5decrypt.net (requires api)

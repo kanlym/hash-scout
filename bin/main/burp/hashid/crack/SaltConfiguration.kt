@@ -25,12 +25,16 @@ data class SaltConfiguration(
     val order: SaltOrder,
     val encoding: SaltEncoding,
 ) {
+    companion object {
+        private val HEX_PATTERN = Regex("^[0-9a-fA-F]+$")
+    }
+
     private val decodedSalt: ByteArray
 
     init {
         require(value.isNotEmpty()) { "Salt cannot be empty" }
         if (encoding == SaltEncoding.HEX) {
-            require(value.length % 2 == 0 && value.matches(Regex("^[0-9a-fA-F]+$"))) {
+            require(value.length % 2 == 0 && HEX_PATTERN.matches(value)) {
                 "Hex salt must contain an even number of hexadecimal characters"
             }
         }

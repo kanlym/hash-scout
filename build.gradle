@@ -43,7 +43,7 @@ jar {
     reproducibleFileOrder = true
     manifest {
         attributes(
-            'Implementation-Title': 'Hash Scout',
+            'Implementation-Title': 'Hash Scout — Identifier & Cracker',
             'Implementation-Version': project.version,
         )
     }

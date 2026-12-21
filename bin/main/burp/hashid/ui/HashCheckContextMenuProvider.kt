@@ -19,10 +19,20 @@ class HashCheckContextMenuProvider(
 ) : ContextMenuItemsProvider {
 
     override fun provideMenuItems(event: ContextMenuEvent): List<Component> {
-        val selection = extractSelectedText(event) ?: return emptyList()
+        if (!hasUsableSelection(event)) return emptyList()
         val item = JMenuItem("Inspect with Hash Scout")
-        item.addActionListener { showAnalysisDialog(selection) }
+        // The byte-array copy and UTF-8 decode below only run once the item is actually clicked,
+        // not on every right-click just to decide whether to show it.
+        item.addActionListener { extractSelectedText(event)?.let(::showAnalysisDialog) }
         return listOf(item)
+    }
+
+    /** Bounds check only, cheap enough to run on every right-click. */
+    private fun hasUsableSelection(event: ContextMenuEvent): Boolean {
+        val editor = event.messageEditorRequestResponse().orElse(null) ?: return false
+        val range = editor.selectionOffsets().orElse(null) ?: return false
+        val length = range.endIndexExclusive() - range.startIndexInclusive()
+        return length in 1..ValueAnalyzer.MAX_INPUT_CHARS
     }
 
     private fun extractSelectedText(event: ContextMenuEvent): String? {

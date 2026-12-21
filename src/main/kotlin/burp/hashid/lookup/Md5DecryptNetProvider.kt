@@ -1,6 +1,7 @@
 package burp.hashid.lookup
 
 import burp.api.montoya.MontoyaApi
+import burp.api.montoya.http.RequestOptions
 import burp.api.montoya.http.message.requests.HttpRequest
 import org.json.JSONObject
 
@@ -39,7 +40,9 @@ class Md5DecryptNetProvider(private val api: MontoyaApi, private val apiKey: Str
             .withBody(body)
 
         return try {
-            val requestResponse = api.http().sendRequest(request)
+            // This is our own outbound call to a known public API, not intercepted traffic, so unlike
+            // Burp's usual pentesting posture, invalid upstream certs here should fail rather than pass.
+            val requestResponse = api.http().sendRequest(request, RequestOptions.requestOptions().withUpstreamTLSVerification())
             if (!requestResponse.hasResponse()) {
                 LookupResult.Error("No response received from ${request.httpService().host()}")
             } else {
