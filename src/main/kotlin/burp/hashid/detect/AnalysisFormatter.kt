@@ -1,5 +1,7 @@
 package burp.hashid.detect
 
+import burp.hashid.crack.JwtAlgorithm
+
 /** Renders an [AnalysisResult] tree as plain, indented text for display in a read-only text area. */
 object AnalysisFormatter {
 
@@ -12,6 +14,22 @@ object AnalysisFormatter {
 
     /** Sections stay flush left and detail lines indent by one level, however deep the base64 nesting goes. */
     private fun render(result: AnalysisResult, sb: StringBuilder) {
+        result.jwt?.let { jwt ->
+            sb.append("[JWT] alg=").append(jwt.algorithm ?: "?").append('\n')
+            when {
+                jwt.algorithm.equals("none", ignoreCase = true) ->
+                    sb.append("  ! unsigned token (alg=none) - if the server accepts this as-is, authentication can be bypassed entirely\n")
+                jwt.signatureIsEmpty ->
+                    sb.append("  ! signature segment is empty\n")
+                JwtAlgorithm.fromHeaderAlg(jwt.algorithm) != null ->
+                    sb.append("  crackable: the signature is an HMAC of header.payload under a shared secret - try Crack\n")
+                else ->
+                    sb.append("  asymmetric algorithm - not crackable via wordlist; needs the private key or a key-confusion bug\n")
+            }
+            sb.append("  header:  ").append(jwt.headerJson.replace("\n", "\n           ")).append('\n')
+            sb.append("  payload: ").append(jwt.payloadJson.replace("\n", "\n           ")).append('\n')
+        }
+
         result.serialized?.let {
             sb.append("[serialized] ").append(it.format.label)
                 .append(" (").append(it.confidence).append(") - ").append(it.detail).append('\n')

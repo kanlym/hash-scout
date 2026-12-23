@@ -1,5 +1,6 @@
 package burp.hashid.detect
 
+import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
@@ -34,20 +35,38 @@ data class CompositePart(val text: String, val hashCandidates: List<HashCandidat
 
 data class CompositeFinding(val delimiter: String, val parts: List<CompositePart>)
 
+/**
+ * A decoded JSON Web Token. [algorithm] is the header's raw "alg" value (e.g. "HS256", "RS256",
+ * "none") so the UI can decide what's actionable: HS256/384/512 are crackable via wordlist (the
+ * signature is an HMAC of [signingInput] under a shared secret); "none" means the token is
+ * unsigned outright; anything else (RS/ES/PS...) is asymmetric and not crackable this way.
+ */
+data class JwtFinding(
+    val algorithm: String?,
+    val headerJson: String,
+    val payloadJson: String,
+    val signingInput: String,
+    val signatureBytes: ByteArray,
+    val signatureIsEmpty: Boolean,
+)
+
 data class AnalysisResult(
     val input: String,
     val base64: Base64Finding? = null,
     val serialized: SerializedFinding? = null,
     val hashCandidates: List<HashCandidate> = emptyList(),
     val composite: CompositeFinding? = null,
+    val jwt: JwtFinding? = null,
 ) {
     val isInteresting: Boolean
-        get() = base64 != null || serialized != null || hashCandidates.isNotEmpty() || composite != null
+        get() = base64 != null || serialized != null || hashCandidates.isNotEmpty() || composite != null || jwt != null
 }
 
 data class ExtractedHash(val value: String, val candidates: List<HashCandidate>, val source: String)
 
 data class ExtractedPart(val value: String, val source: String)
+
+data class ExtractedJwt(val finding: JwtFinding, val source: String)
 
 /** Classifies selected text without depending on Burp APIs. */
 object ValueAnalyzer {
@@ -84,6 +103,8 @@ object ValueAnalyzer {
         }
         val trimmed = input.trim()
         if (trimmed.isEmpty() || depth > MAX_RECURSION_DEPTH) return AnalysisResult(input)
+
+        detectJwt(trimmed)?.let { return AnalysisResult(input, jwt = it) }
 
         val hashCandidates = detectHashDigest(trimmed)
         val composite = if (hashCandidates.isEmpty()) detectComposite(trimmed) else null
@@ -181,6 +202,13 @@ object ValueAnalyzer {
         return out
     }
 
+    fun extractJwts(result: AnalysisResult, source: String = ""): List<ExtractedJwt> {
+        val out = mutableListOf<ExtractedJwt>()
+        result.jwt?.let { out += ExtractedJwt(it, source.ifEmpty { "raw input" }) }
+        result.base64?.let { b64 -> out += extractJwts(b64.nested, chain(source, "base64-decoded")) }
+        return out
+    }
+
     private fun chain(base: String, segment: String): String = if (base.isEmpty()) segment else "$base -> $segment"
 
     private fun displayDelimiter(d: String): String = if (d == " ") "<space>" else if (d == "\t") "<tab>" else d
@@ -221,6 +249,55 @@ object ValueAnalyzer {
         }
         val printable = text.all { it == '\n' || it == '\r' || it == '\t' || !it.isISOControl() }
         return if (printable) text else null
+    }
+
+    // --- JSON Web Tokens --------------------------------------------------
+
+    private val JWT_SEGMENT = Regex("^[A-Za-z0-9_-]+$")
+
+    /**
+     * Requires the header to decode as JSON with an "alg" key and the payload to decode as JSON,
+     * which keeps this from firing on unrelated dot-delimited text while still catching every real
+     * JWT (including the unsigned "alg":"none" case, where the signature segment is empty).
+     */
+    private fun detectJwt(s: String): JwtFinding? {
+        val parts = s.split(".")
+        if (parts.size != 3) return null
+        val (headerB64, payloadB64, signatureB64) = parts
+        if (headerB64.isEmpty() || payloadB64.isEmpty()) return null
+        if (!JWT_SEGMENT.matches(headerB64) || !JWT_SEGMENT.matches(payloadB64)) return null
+        if (signatureB64.isNotEmpty() && !JWT_SEGMENT.matches(signatureB64)) return null
+
+        val headerText = base64UrlDecodeOrNull(headerB64)?.let { decodeAsPrintableTextOrNull(it) } ?: return null
+        val payloadText = base64UrlDecodeOrNull(payloadB64)?.let { decodeAsPrintableTextOrNull(it) } ?: return null
+
+        val headerJson = try {
+            JSONObject(headerText)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!headerJson.has("alg")) return null
+        val payloadJson = try {
+            JSONObject(payloadText)
+        } catch (_: Exception) {
+            return null
+        }
+
+        val signatureBytes = if (signatureB64.isEmpty()) ByteArray(0) else (base64UrlDecodeOrNull(signatureB64) ?: ByteArray(0))
+        return JwtFinding(
+            algorithm = headerJson.optString("alg", "").ifEmpty { null },
+            headerJson = headerJson.toString(2),
+            payloadJson = payloadJson.toString(2),
+            signingInput = "$headerB64.$payloadB64",
+            signatureBytes = signatureBytes,
+            signatureIsEmpty = signatureB64.isEmpty(),
+        )
+    }
+
+    private fun base64UrlDecodeOrNull(s: String): ByteArray? = try {
+        Base64.getUrlDecoder().decode(padBase64(s))
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     // --- Serialized object formats -------------------------------------

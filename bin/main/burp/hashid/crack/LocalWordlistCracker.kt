@@ -4,9 +4,7 @@ import org.bouncycastle.crypto.digests.MD4Digest
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
-import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.Callable
@@ -86,7 +84,7 @@ object LocalWordlistCracker {
             val totalBytes = file.length()
             var scanned = 0L
             var lastReportedBytes = 0L
-            val counting = CountingInputStream(file.inputStream())
+            val counting = WordlistChunking.CountingInputStream(file.inputStream())
             BufferedReader(InputStreamReader(counting, StandardCharsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
                 while (line != null && scanned < maxLines) {
@@ -132,7 +130,7 @@ object LocalWordlistCracker {
         }
 
         val target = targetHex.trim().lowercase()
-        val chunks = splitIntoLineAlignedChunks(wordlistFile, threadCount)
+        val chunks = WordlistChunking.splitIntoLineAlignedChunks(wordlistFile, threadCount)
         if (chunks.size <= 1) {
             return crack(
                 targetHex, effectiveAlgorithms, listOf(wordlistFile),
@@ -217,6 +215,168 @@ object LocalWordlistCracker {
         }
     }
 
+    /** Same dictionary attack as [crack], but candidates come from [BruteForceCandidates] instead of a file. */
+    fun crackBruteForce(
+        targetHex: String,
+        algorithms: List<CrackAlgorithm>,
+        candidates: BruteForceCandidates,
+        onProgress: ((CrackProgress) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
+        salt: SaltConfiguration? = null,
+    ): CrackResult? {
+        val target = targetHex.trim().lowercase()
+        val effectiveAlgorithms = algorithms.filter { salt == null || it != CrackAlgorithm.NTLM }
+        if (effectiveAlgorithms.isEmpty()) return null
+        val startTime = System.currentTimeMillis()
+        val digests = effectiveAlgorithms.associateWith { createDigest(it) }
+        val total = candidates.totalCount
+        val source = "brute force (${candidates.describe()})"
+
+        var scanned = 0L
+        var lastReported = 0L
+        while (scanned < total) {
+            if (scanned % 1_000 == 0L && (Thread.currentThread().isInterrupted || isCancelled?.invoke() == true)) return null
+            val word = candidates.candidateAt(scanned)
+            for (algo in effectiveAlgorithms) {
+                if (bytesToHex(digestWith(digests.getValue(algo), word, algo, salt)) == target) {
+                    return CrackResult(algo, word, source, scanned + 1)
+                }
+            }
+            scanned++
+            if (onProgress != null && scanned - lastReported >= 100_000) {
+                lastReported = scanned
+                onProgress(CrackProgress(scanned, scanned, total, System.currentTimeMillis() - startTime, 1))
+            }
+        }
+        return null
+    }
+
+    /** Splits the candidate-index space into contiguous ranges; otherwise identical to [crackParallel]. */
+    fun crackBruteForceParallel(
+        targetHex: String,
+        algorithms: List<CrackAlgorithm>,
+        candidates: BruteForceCandidates,
+        threadCount: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 8),
+        onProgress: ((CrackProgress) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
+        salt: SaltConfiguration? = null,
+    ): CrackResult? {
+        val effectiveAlgorithms = algorithms.filter { salt == null || it != CrackAlgorithm.NTLM }
+        val total = candidates.totalCount
+        if (threadCount <= 1 || total < 1_000_000L || effectiveAlgorithms.isEmpty()) {
+            return crackBruteForce(targetHex, effectiveAlgorithms, candidates, onProgress, isCancelled, salt)
+        }
+
+        val target = targetHex.trim().lowercase()
+        val chunks = BruteForceCandidates.splitIndexRanges(total, threadCount)
+        if (chunks.size <= 1) {
+            return crackBruteForce(targetHex, effectiveAlgorithms, candidates, onProgress, isCancelled, salt)
+        }
+
+        val startTime = System.currentTimeMillis()
+        val chunkScanned = AtomicLongArray(chunks.size)
+        val wordsScannedTotal = AtomicLong(0)
+        val stopAll = AtomicBoolean(false)
+        val lastProgressNanos = AtomicLong(0)
+
+        fun reportProgress(force: Boolean = false) {
+            if (onProgress == null) return
+            val now = System.nanoTime()
+            if (!force) {
+                val previous = lastProgressNanos.get()
+                if (now - previous < TimeUnit.MILLISECONDS.toNanos(150)) return
+                if (!lastProgressNanos.compareAndSet(previous, now)) return
+            } else {
+                lastProgressNanos.set(now)
+            }
+            var sum = 0L
+            for (i in 0 until chunkScanned.length()) sum += chunkScanned.get(i)
+            onProgress(CrackProgress(wordsScannedTotal.get(), sum, total, System.currentTimeMillis() - startTime, chunks.size))
+        }
+
+        val executor = Executors.newFixedThreadPool(chunks.size)
+        val futures = mutableListOf<Future<CrackResult?>>()
+        try {
+            val completionService = ExecutorCompletionService<CrackResult?>(executor)
+            chunks.forEachIndexed { index, range ->
+                futures += completionService.submit(
+                    Callable<CrackResult?> {
+                        scanBruteForceChunk(
+                            candidates, range, target, effectiveAlgorithms, salt,
+                            chunkScanned, index, wordsScannedTotal, stopAll, isCancelled, { reportProgress() },
+                        )
+                    },
+                )
+            }
+
+            var remaining = futures.size
+            while (remaining > 0) {
+                if (Thread.currentThread().isInterrupted || isCancelled?.invoke() == true) {
+                    stopAll.set(true)
+                    futures.forEach { it.cancel(true) }
+                    return null
+                }
+                val completed = completionService.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                remaining--
+                val chunkResult = try {
+                    completed.get()
+                } catch (_: CancellationException) {
+                    null
+                }
+                if (chunkResult != null) {
+                    stopAll.set(true)
+                    futures.forEach { if (it !== completed) it.cancel(true) }
+                    return chunkResult
+                }
+            }
+            reportProgress(force = true)
+            return null
+        } finally {
+            stopAll.set(true)
+            futures.forEach { it.cancel(true) }
+            executor.shutdownNow()
+        }
+    }
+
+    private fun scanBruteForceChunk(
+        candidates: BruteForceCandidates,
+        range: LongRange,
+        target: String,
+        algorithms: List<CrackAlgorithm>,
+        salt: SaltConfiguration?,
+        chunkScanned: AtomicLongArray,
+        chunkIndex: Int,
+        wordsScannedTotal: AtomicLong,
+        stopAll: AtomicBoolean,
+        isCancelled: (() -> Boolean)?,
+        reportProgress: () -> Unit,
+    ): CrackResult? {
+        val digests = algorithms.associateWith { createDigest(it) }
+        val source = "brute force (${candidates.describe()}) [index ${range.first} until ${range.last + 1}]"
+        var local = 0L
+        for (index in range.first..range.last) {
+            if (local % 256 == 0L && (Thread.currentThread().isInterrupted || stopAll.get() || isCancelled?.invoke() == true)) {
+                return null
+            }
+            val word = candidates.candidateAt(index)
+            for (algo in algorithms) {
+                if (bytesToHex(digestWith(digests.getValue(algo), word, algo, salt)) == target) {
+                    chunkScanned.set(chunkIndex, local + 1)
+                    return CrackResult(algo, word, source, local + 1)
+                }
+            }
+            local++
+            wordsScannedTotal.incrementAndGet()
+            if (local % 50_000 == 0L) {
+                chunkScanned.set(chunkIndex, local)
+                reportProgress()
+            }
+        }
+        chunkScanned.set(chunkIndex, local)
+        reportProgress()
+        return null
+    }
+
     private fun scanChunk(
         file: File,
         range: LongRange,
@@ -246,7 +406,7 @@ object LocalWordlistCracker {
             toSkip -= skipped
         }
         // BufferedReader reads ahead, so the stream itself must stop at the chunk boundary.
-        val counting = BoundedCountingInputStream(raw, chunkLength)
+        val counting = WordlistChunking.BoundedCountingInputStream(raw, chunkLength)
         val source = "${file.absolutePath} [chunk ${chunkIndex + 1}/$totalChunks, starting at byte ${range.first}]"
         val digests = algorithms.associateWith { createDigest(it) }
 
@@ -280,72 +440,6 @@ object LocalWordlistCracker {
         chunkBytesScanned.set(chunkIndex, chunkLength)
         reportProgress()
         return null
-    }
-
-    private fun splitIntoLineAlignedChunks(file: File, desiredChunks: Int): List<LongRange> {
-        val length = file.length()
-        if (desiredChunks <= 1 || length <= 0) return listOf(0L until length)
-        val rawBoundaries = (1 until desiredChunks).map { i -> length * i / desiredChunks }
-        val aligned = rawBoundaries.map { alignToNextLineStart(file, it) }.filter { it in 1 until length }.distinct().sorted()
-        val starts = listOf(0L) + aligned
-        val ends = aligned + listOf(length)
-        return starts.zip(ends).mapNotNull { (s, e) -> if (s < e) s until e else null }
-    }
-
-    private fun alignToNextLineStart(file: File, rawOffset: Long): Long {
-        RandomAccessFile(file, "r").use { raf ->
-            raf.seek(rawOffset)
-            var pos = rawOffset
-            while (true) {
-                val b = raf.read()
-                if (b == -1) return file.length()
-                pos++
-                if (b == '\n'.code) return pos
-            }
-        }
-    }
-
-    private class CountingInputStream(private val delegate: InputStream) : InputStream() {
-        var bytesRead: Long = 0
-            private set
-
-        override fun read(): Int {
-            val b = delegate.read()
-            if (b != -1) bytesRead++
-            return b
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val n = delegate.read(b, off, len)
-            if (n > 0) bytesRead += n
-            return n
-        }
-
-        override fun close() = delegate.close()
-    }
-
-    private class BoundedCountingInputStream(private val delegate: InputStream, private val limit: Long) : InputStream() {
-        var bytesRead: Long = 0
-            private set
-
-        override fun read(): Int {
-            if (Thread.currentThread().isInterrupted) return -1
-            if (bytesRead >= limit) return -1
-            val b = delegate.read()
-            if (b != -1) bytesRead++
-            return b
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (Thread.currentThread().isInterrupted) return -1
-            val allowed = (limit - bytesRead).coerceAtMost(len.toLong())
-            if (allowed <= 0) return -1
-            val n = delegate.read(b, off, allowed.toInt())
-            if (n > 0) bytesRead += n
-            return n
-        }
-
-        override fun close() = delegate.close()
     }
 
     fun digestHex(word: String, algorithm: CrackAlgorithm, salt: SaltConfiguration? = null): String =

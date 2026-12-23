@@ -1,7 +1,11 @@
 package burp.hashid.ui
 
 import burp.api.montoya.MontoyaApi
+import burp.hashid.crack.BruteForceCandidates
 import burp.hashid.crack.CrackAlgorithm
+import burp.hashid.crack.JwtAlgorithm
+import burp.hashid.crack.JwtCracker
+import burp.hashid.crack.JwtCrackResult
 import burp.hashid.crack.LocalWordlistCracker
 import burp.hashid.crack.SaltConfiguration
 import burp.hashid.crack.SaltEncoding
@@ -9,7 +13,9 @@ import burp.hashid.crack.SaltOrder
 import burp.hashid.detect.AnalysisFormatter
 import burp.hashid.detect.AnalysisResult
 import burp.hashid.detect.ExtractedHash
+import burp.hashid.detect.ExtractedJwt
 import burp.hashid.detect.ExtractedPart
+import burp.hashid.detect.JwtFinding
 import burp.hashid.detect.ValueAnalyzer
 import burp.hashid.lookup.LookupResult
 import burp.hashid.lookup.Md5DecryptNetProvider
@@ -37,8 +43,10 @@ import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JProgressBar
 import javax.swing.JScrollPane
+import javax.swing.JSpinner
 import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.SpinnerNumberModel
 import javax.swing.SwingUtilities
 import javax.swing.SwingWorker
 import javax.swing.event.DocumentEvent
@@ -59,10 +67,11 @@ class HashAnalysisPanel(
         wrapStyleWord = true
         font = Font(Font.MONOSPACED, Font.PLAIN, font.size)
     }
-    private val hashChoiceCombo = JComboBox<HashChoice>().apply {
+    private val hashChoiceCombo = JComboBox<Any>().apply {
         preferredSize = Dimension(460, preferredSize.height)
     }
     private val wordlistField = JTextField(defaultWordlistHint())
+    private val browseButton = JButton("Browse...").apply { addActionListener { browseForWordlist() } }
     private val lookupButton = JButton("Crack Online").apply {
         addActionListener { runOnlineLookup() }
     }
@@ -98,9 +107,24 @@ class HashAnalysisPanel(
     private val saltOrderCombo = JComboBox(SaltOrder.values())
     private val saltEncodingCombo = JComboBox(SaltEncoding.values())
     private val saltPreviewLabel = JLabel("Salt disabled")
-    private val extraOptionsPanel = JPanel().apply {
+    private val saltOptionsPanel = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = BorderFactory.createTitledBorder("Salted hash options")
+    }
+    private val bruteForceEnabledCheck = JCheckBox("Brute force instead of wordlist")
+    private val bruteForcePresetCombo = JComboBox(
+        arrayOf("Custom", "lowercase a-z", "UPPERCASE A-Z", "letters a-zA-Z", "digits 0-9", "letters + digits", "printable ASCII"),
+    )
+    private val bruteForceCharsetField = JTextField("abcdefghijklmnopqrstuvwxyz0123456789", 24)
+    private val bruteForceMinLengthSpinner = JSpinner(SpinnerNumberModel(1, 1, 20, 1))
+    private val bruteForceMaxLengthSpinner = JSpinner(SpinnerNumberModel(4, 1, 20, 1))
+    private val bruteForceCountLabel = JLabel(" ")
+    private val bruteForcePanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = BorderFactory.createTitledBorder("Brute force, like Intruder's own brute forcer payload")
+    }
+    private val extraOptionsPanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isVisible = false
     }
     private var extractedCompositeParts: List<ExtractedPart> = emptyList()
@@ -137,7 +161,6 @@ class HashAnalysisPanel(
         crackRow.add(JLabel("Wordlist:"))
         wordlistField.preferredSize = Dimension(320, wordlistField.preferredSize.height)
         crackRow.add(wordlistField)
-        val browseButton = JButton("Browse...").apply { addActionListener { browseForWordlist() } }
         crackRow.add(browseButton)
         crackRow.add(crackButton)
         crackRow.add(haltButton)
@@ -151,14 +174,14 @@ class HashAnalysisPanel(
 
         val saltToggleRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         saltToggleRow.add(saltEnabledCheck)
-        extraOptionsPanel.add(saltToggleRow)
+        saltOptionsPanel.add(saltToggleRow)
 
         val saltValueRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         saltValueRow.add(JLabel("Salt source:"))
         saltValueRow.add(saltSourceCombo)
         saltValueRow.add(JLabel("Value:"))
         saltValueRow.add(saltValueField)
-        extraOptionsPanel.add(saltValueRow)
+        saltOptionsPanel.add(saltValueRow)
 
         val saltRecipeRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         saltRecipeRow.add(JLabel("Order:"))
@@ -166,7 +189,30 @@ class HashAnalysisPanel(
         saltRecipeRow.add(JLabel("Encoding:"))
         saltRecipeRow.add(saltEncodingCombo)
         saltRecipeRow.add(saltPreviewLabel)
-        extraOptionsPanel.add(saltRecipeRow)
+        saltOptionsPanel.add(saltRecipeRow)
+        extraOptionsPanel.add(saltOptionsPanel)
+
+        val bruteForceToggleRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        bruteForceToggleRow.add(bruteForceEnabledCheck)
+        bruteForcePanel.add(bruteForceToggleRow)
+
+        val bruteForceCharsetRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        bruteForceCharsetRow.add(JLabel("Preset:"))
+        bruteForceCharsetRow.add(bruteForcePresetCombo)
+        bruteForceCharsetRow.add(JLabel("Charset:"))
+        bruteForceCharsetField.preferredSize = Dimension(220, bruteForceCharsetField.preferredSize.height)
+        bruteForceCharsetRow.add(bruteForceCharsetField)
+        bruteForcePanel.add(bruteForceCharsetRow)
+
+        val bruteForceLengthRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        bruteForceLengthRow.add(JLabel("Length:"))
+        bruteForceLengthRow.add(bruteForceMinLengthSpinner)
+        bruteForceLengthRow.add(JLabel("to"))
+        bruteForceLengthRow.add(bruteForceMaxLengthSpinner)
+        bruteForceLengthRow.add(bruteForceCountLabel)
+        bruteForcePanel.add(bruteForceLengthRow)
+        extraOptionsPanel.add(bruteForcePanel)
+
         bottom.add(extraOptionsPanel)
 
         val progressRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
@@ -195,9 +241,19 @@ class HashAnalysisPanel(
             override fun removeUpdate(e: DocumentEvent?) = saltValueChanged()
             override fun changedUpdate(e: DocumentEvent?) = saltValueChanged()
         })
+        bruteForceEnabledCheck.addActionListener { updateBruteForceControls() }
+        bruteForcePresetCombo.addActionListener { applyBruteForcePreset() }
+        bruteForceCharsetField.document.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent?) = updateBruteForceCount()
+            override fun removeUpdate(e: DocumentEvent?) = updateBruteForceCount()
+            override fun changedUpdate(e: DocumentEvent?) = updateBruteForceCount()
+        })
+        bruteForceMinLengthSpinner.addChangeListener { updateBruteForceCount() }
+        bruteForceMaxLengthSpinner.addChangeListener { updateBruteForceCount() }
 
         rebuildSaltSources()
         updateSaltControls()
+        updateBruteForceControls()
         hashChoiceCombo.addActionListener {
             refreshLookupButtonVisibility()
             rebuildSaltSources()
@@ -219,6 +275,10 @@ class HashAnalysisPanel(
             val shortValue = if (value.length > 48) value.take(45) + "..." else value
             return "$shortValue  [$algos]  via ${extracted.source}"
         }
+    }
+
+    private class JwtChoice(val extracted: ExtractedJwt) {
+        override fun toString(): String = "JWT (${extracted.finding.algorithm ?: "?"})  via ${extracted.source}"
     }
 
     private class SaltSourceChoice(
@@ -263,11 +323,14 @@ class HashAnalysisPanel(
                     resultsArea.text = AnalysisFormatter.render(result)
                     extractedCompositeParts = ValueAnalyzer.extractCompositeParts(result, rootSourceLabel)
                     val extracted = ValueAnalyzer.extractHashCandidates(result, rootSourceLabel)
+                    val extractedJwts = ValueAnalyzer.extractJwts(result, rootSourceLabel)
                     for (hash in extracted) hashChoiceCombo.addItem(HashChoice(hash))
+                    for (jwt in extractedJwts) hashChoiceCombo.addItem(JwtChoice(jwt))
                     if (hashChoiceCombo.itemCount > 0) hashChoiceCombo.selectedIndex = 0
+                    val foundCount = extracted.size + extractedJwts.size
                     setStatus(
                         "Analyzed ${value.length} characters" +
-                            if (extracted.isEmpty()) "." else "; found ${extracted.size} candidate hash value(s).",
+                            if (foundCount == 0) "." else "; found $foundCount candidate value(s).",
                     )
                     refreshLookupButtonVisibility()
                     rebuildSaltSources()
@@ -291,6 +354,8 @@ class HashAnalysisPanel(
 
     private fun selectedDetectedHash(): ExtractedHash? =
         (hashChoiceCombo.selectedItem as? HashChoice)?.extracted
+
+    private fun selectedJwt(): ExtractedJwt? = (hashChoiceCombo.selectedItem as? JwtChoice)?.extracted
 
     private fun browseForWordlist() {
         val chooser = JFileChooser(wordlistField.text.ifBlank { System.getProperty("user.home") })
@@ -404,7 +469,103 @@ class HashAnalysisPanel(
         )
     }
 
+    private fun updateBruteForceControls() {
+        val enabled = bruteForceEnabledCheck.isSelected
+        bruteForcePresetCombo.isEnabled = enabled
+        bruteForceCharsetField.isEnabled = enabled
+        bruteForceMinLengthSpinner.isEnabled = enabled
+        bruteForceMaxLengthSpinner.isEnabled = enabled
+        wordlistField.isEnabled = !enabled
+        browseButton.isEnabled = !enabled
+        updateBruteForceCount()
+    }
+
+    private fun applyBruteForcePreset() {
+        val preset = bruteForcePresetCombo.selectedItem as? String ?: return
+        presetCharset(preset)?.let { bruteForceCharsetField.text = it }
+    }
+
+    private fun presetCharset(name: String): String? = when (name) {
+        "lowercase a-z" -> "abcdefghijklmnopqrstuvwxyz"
+        "UPPERCASE A-Z" -> "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "letters a-zA-Z" -> "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "digits 0-9" -> "0123456789"
+        "letters + digits" -> "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        "printable ASCII" -> (0x20..0x7e).joinToString("") { it.toChar().toString() }
+        else -> null
+    }
+
+    /** Shows the total candidate count up front, same as Intruder's own brute forcer payload preview. */
+    private fun updateBruteForceCount() {
+        if (!bruteForceEnabledCheck.isSelected) {
+            bruteForceCountLabel.text = " "
+            return
+        }
+        try {
+            bruteForceCountLabel.text = "${"%,d".format(currentBruteForceCandidates().totalCount)} candidates"
+        } catch (e: Exception) {
+            bruteForceCountLabel.text = e.message ?: "Invalid brute-force settings"
+        }
+    }
+
+    private fun currentBruteForceCandidates(): BruteForceCandidates = BruteForceCandidates(
+        bruteForceCharsetField.text,
+        bruteForceMinLengthSpinner.value as Int,
+        bruteForceMaxLengthSpinner.value as Int,
+    )
+
+    private fun onCrackWorkerStarted(threadCount: Int) {
+        crackButton.isEnabled = false
+        haltButton.isVisible = true
+        crackProgressBar.isVisible = true
+        crackProgressBar.value = 0
+        crackProgressBar.string = "0%"
+        progressStatsLabel.text = "Starting ($threadCount thread(s))..."
+    }
+
+    private fun onCrackWorkerFinished() {
+        crackButton.isEnabled = true
+        haltButton.isVisible = false
+        haltButton.isEnabled = true
+        crackProgressBar.isVisible = false
+        progressStatsLabel.text = " "
+        currentCrackWorker = null
+        currentCrackCancellation = null
+    }
+
+    /** Updates the progress bar and stats label for one report; returns the decile to pass in next time. */
+    private fun renderCrackProgress(progress: burp.hashid.crack.CrackProgress, lastLoggedDecile: Int): Int {
+        val percent = if (progress.totalBytes > 0) {
+            (progress.bytesScanned * 100 / progress.totalBytes).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+        crackProgressBar.value = percent
+        crackProgressBar.string = "$percent%"
+
+        val elapsedSec = progress.elapsedMillis / 1000.0
+        val wordsPerSec = if (elapsedSec > 0) progress.wordsScanned / elapsedSec else 0.0
+        val bytesPerSec = if (elapsedSec > 0) progress.bytesScanned / elapsedSec else 0.0
+        val remainingBytes = (progress.totalBytes - progress.bytesScanned).coerceAtLeast(0)
+        val etaSec = if (bytesPerSec > 0) remainingBytes / bytesPerSec else -1.0
+
+        progressStatsLabel.text = buildString {
+            append("%,d words scanned".format(progress.wordsScanned))
+            append(" | %,.0f words/sec".format(wordsPerSec))
+            append(" | ${progress.threadCount} thread(s)")
+            append(" | elapsed %.0fs".format(elapsedSec))
+            if (etaSec >= 0) append(" | ETA ~%.0fs".format(etaSec))
+        }
+
+        val decile = percent / 10
+        if (decile != lastLoggedDecile) {
+            appendResult("... $percent% scanned (%,d words, %,.0f words/sec)".format(progress.wordsScanned, wordsPerSec))
+        }
+        return decile
+    }
+
     private fun runCrack() {
+        selectedJwt()?.let { runCrackJwt(it); return }
         val target = selectedHash()
         val value = target.value
         val detectedAlgorithms = algorithmsFor(target)
@@ -423,6 +584,10 @@ class HashAnalysisPanel(
             setStatus("Salted cracking is not available for NTLM; select an unsalted run or a digest algorithm such as MD5/SHA.")
             return
         }
+        if (bruteForceEnabledCheck.isSelected) runCrackHashBruteForce(value, algorithms, salt) else runCrackHashWordlist(value, algorithms, salt)
+    }
+
+    private fun runCrackHashWordlist(value: String, algorithms: List<CrackAlgorithm>, salt: SaltConfiguration?) {
         val path = wordlistField.text.trim()
         val file = File(path)
         if (!file.isFile) {
@@ -436,21 +601,14 @@ class HashAnalysisPanel(
         clearRecoveredPassword()
         val saltSummary = salt?.let { " with ${it.order.label} (${it.encoding.label})" }.orEmpty()
         setStatus("Cracking against ${file.name} (${algorithms.joinToString { it.label }})$saltSummary...")
-        crackButton.isEnabled = false
-        haltButton.isVisible = true
-        crackProgressBar.isVisible = true
-        crackProgressBar.value = 0
-        crackProgressBar.string = "0%"
-        progressStatsLabel.text = "Starting ($threadCount thread(s))..."
+        onCrackWorkerStarted(threadCount)
         appendResult("--- Cracking ${file.name} (${"%,d".format(file.length())} bytes) against ${algorithms.joinToString { it.label }}$saltSummary using $threadCount thread(s) ---")
 
         var lastLoggedDecile = -1
         val cancelRequested = AtomicBoolean(false)
         val worker = object : SwingWorker<burp.hashid.crack.CrackResult?, burp.hashid.crack.CrackProgress>() {
             override fun doInBackground() = LocalWordlistCracker.crackParallel(
-                value,
-                algorithms,
-                file,
+                value, algorithms, file,
                 threadCount = threadCount,
                 onProgress = { progress -> publish(progress) },
                 isCancelled = { cancelRequested.get() || isCancelled },
@@ -460,44 +618,11 @@ class HashAnalysisPanel(
             override fun process(chunks: MutableList<burp.hashid.crack.CrackProgress>) {
                 if (cancelRequested.get()) return
                 val progress = chunks.lastOrNull() ?: return
-                val percent = if (progress.totalBytes > 0) {
-                    (progress.bytesScanned * 100 / progress.totalBytes).toInt().coerceIn(0, 100)
-                } else {
-                    0
-                }
-                crackProgressBar.value = percent
-                crackProgressBar.string = "$percent%"
-
-                val elapsedSec = progress.elapsedMillis / 1000.0
-                val wordsPerSec = if (elapsedSec > 0) progress.wordsScanned / elapsedSec else 0.0
-                val bytesPerSec = if (elapsedSec > 0) progress.bytesScanned / elapsedSec else 0.0
-                val remainingBytes = (progress.totalBytes - progress.bytesScanned).coerceAtLeast(0)
-                val etaSec = if (bytesPerSec > 0) remainingBytes / bytesPerSec else -1.0
-
-                progressStatsLabel.text = buildString {
-                    append("%,d words scanned".format(progress.wordsScanned))
-                    append(" | %,.0f words/sec".format(wordsPerSec))
-                    append(" | ${progress.threadCount} thread(s)")
-                    append(" | elapsed %.0fs".format(elapsedSec))
-                    if (etaSec >= 0) append(" | ETA ~%.0fs".format(etaSec))
-                }
-
-                val decile = percent / 10
-                if (decile != lastLoggedDecile) {
-                    lastLoggedDecile = decile
-                    appendResult("... $percent% scanned (%,d words, %,.0f words/sec)".format(progress.wordsScanned, wordsPerSec))
-                }
+                lastLoggedDecile = renderCrackProgress(progress, lastLoggedDecile)
             }
 
             override fun done() {
-                crackButton.isEnabled = true
-                haltButton.isVisible = false
-                haltButton.isEnabled = true
-                crackProgressBar.isVisible = false
-                progressStatsLabel.text = " "
-                currentCrackWorker = null
-                currentCrackCancellation = null
-
+                onCrackWorkerFinished()
                 if (cancelRequested.get() || isCancelled) {
                     appendResult("--- Cracking halted by user (wordlist: $path) ---")
                     setStatus("Halted.")
@@ -521,6 +646,210 @@ class HashAnalysisPanel(
                     reportWorkerFailure("Local cracking", e.cause ?: e)
                 } catch (e: Exception) {
                     reportWorkerFailure("Local cracking", e)
+                }
+            }
+        }
+        currentCrackWorker = worker
+        currentCrackCancellation = cancelRequested
+        tasks.execute(worker)
+    }
+
+    private fun runCrackHashBruteForce(value: String, algorithms: List<CrackAlgorithm>, salt: SaltConfiguration?) {
+        val candidates = try {
+            currentBruteForceCandidates()
+        } catch (e: Exception) {
+            setStatus("Brute-force settings are invalid: ${e.message}")
+            return
+        }
+        val threadCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        clearRecoveredPassword()
+        val saltSummary = salt?.let { " with ${it.order.label} (${it.encoding.label})" }.orEmpty()
+        setStatus("Brute-forcing ${"%,d".format(candidates.totalCount)} candidates (${algorithms.joinToString { it.label }})$saltSummary...")
+        onCrackWorkerStarted(threadCount)
+        appendResult("--- Brute-forcing ${candidates.describe()} against ${algorithms.joinToString { it.label }}$saltSummary using $threadCount thread(s) ---")
+
+        var lastLoggedDecile = -1
+        val cancelRequested = AtomicBoolean(false)
+        val worker = object : SwingWorker<burp.hashid.crack.CrackResult?, burp.hashid.crack.CrackProgress>() {
+            override fun doInBackground() = LocalWordlistCracker.crackBruteForceParallel(
+                value, algorithms, candidates,
+                threadCount = threadCount,
+                onProgress = { progress -> publish(progress) },
+                isCancelled = { cancelRequested.get() || isCancelled },
+                salt = salt,
+            )
+
+            override fun process(chunks: MutableList<burp.hashid.crack.CrackProgress>) {
+                if (cancelRequested.get()) return
+                val progress = chunks.lastOrNull() ?: return
+                lastLoggedDecile = renderCrackProgress(progress, lastLoggedDecile)
+            }
+
+            override fun done() {
+                onCrackWorkerFinished()
+                if (cancelRequested.get() || isCancelled) {
+                    appendResult("--- Brute force halted by user ---")
+                    setStatus("Halted.")
+                    return
+                }
+                try {
+                    val result = get()
+                    if (result != null) {
+                        appendResult("CRACKED with ${result.algorithm.label}: \"${result.plaintext}\" (candidate #${result.linesScanned})")
+                        showRecoveredPassword(result.plaintext)
+                    } else {
+                        appendResult("--- No match found among ${"%,d".format(candidates.totalCount)} brute-force candidates ---")
+                        setStatus("No match found.")
+                    }
+                } catch (_: CancellationException) {
+                    setStatus("Halted.")
+                } catch (e: ExecutionException) {
+                    reportWorkerFailure("Brute force cracking", e.cause ?: e)
+                } catch (e: Exception) {
+                    reportWorkerFailure("Brute force cracking", e)
+                }
+            }
+        }
+        currentCrackWorker = worker
+        currentCrackCancellation = cancelRequested
+        tasks.execute(worker)
+    }
+
+    /**
+     * JWT secret cracking shares the wordlist/progress UI with [runCrack] but a different
+     * engine: the key is the candidate and the message is fixed, instead of the other way round,
+     * and there's no salt or algorithm auto-detection to do - the header already names one algorithm.
+     */
+    private fun runCrackJwt(extracted: ExtractedJwt) {
+        val jwt = extracted.finding
+        if (jwt.algorithm.equals("none", ignoreCase = true) || jwt.signatureIsEmpty) {
+            setStatus("This token is unsigned (alg=none) - there is no secret to crack.")
+            return
+        }
+        val algorithm = JwtAlgorithm.fromHeaderAlg(jwt.algorithm)
+        if (algorithm == null) {
+            setStatus("\"${jwt.algorithm}\" is an asymmetric algorithm - wordlist cracking does not apply here.")
+            return
+        }
+        if (bruteForceEnabledCheck.isSelected) runCrackJwtBruteForce(jwt, algorithm) else runCrackJwtWordlist(jwt, algorithm)
+    }
+
+    private fun runCrackJwtWordlist(jwt: JwtFinding, algorithm: JwtAlgorithm) {
+        val path = wordlistField.text.trim()
+        val file = File(path)
+        if (!file.isFile) {
+            setStatus("Wordlist not found: $path (see Settings... to get one)")
+            return
+        }
+        ExtensionSettings.setWordlistPath(api, file.absolutePath)
+        wordlistField.text = file.absolutePath
+
+        val threadCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        clearRecoveredPassword()
+        setStatus("Cracking JWT secret against ${file.name} (${algorithm.label})...")
+        onCrackWorkerStarted(threadCount)
+        appendResult("--- Cracking JWT secret (${algorithm.label}) against ${file.name} (${"%,d".format(file.length())} bytes) using $threadCount thread(s) ---")
+
+        var lastLoggedDecile = -1
+        val cancelRequested = AtomicBoolean(false)
+        val worker = object : SwingWorker<JwtCrackResult?, burp.hashid.crack.CrackProgress>() {
+            override fun doInBackground() = JwtCracker.crackParallel(
+                jwt.signingInput, jwt.signatureBytes, listOf(algorithm), file,
+                threadCount = threadCount,
+                onProgress = { progress -> publish(progress) },
+                isCancelled = { cancelRequested.get() || isCancelled },
+            )
+
+            override fun process(chunks: MutableList<burp.hashid.crack.CrackProgress>) {
+                if (cancelRequested.get()) return
+                val progress = chunks.lastOrNull() ?: return
+                lastLoggedDecile = renderCrackProgress(progress, lastLoggedDecile)
+            }
+
+            override fun done() {
+                onCrackWorkerFinished()
+                if (cancelRequested.get() || isCancelled) {
+                    appendResult("--- Cracking halted by user (wordlist: $path) ---")
+                    setStatus("Halted.")
+                    return
+                }
+                try {
+                    val result = get()
+                    if (result != null) {
+                        appendResult(
+                            "CRACKED JWT secret with ${result.algorithm.label}: \"${result.secret}\" " +
+                                "(word #${result.linesScanned} of ${result.wordlistSource})",
+                        )
+                        showRecoveredPassword(result.secret)
+                    } else {
+                        appendResult("--- No match found in $path for JWT secret (${algorithm.label}) ---")
+                        setStatus("No match found.")
+                    }
+                } catch (_: CancellationException) {
+                    setStatus("Halted.")
+                } catch (e: ExecutionException) {
+                    reportWorkerFailure("JWT cracking", e.cause ?: e)
+                } catch (e: Exception) {
+                    reportWorkerFailure("JWT cracking", e)
+                }
+            }
+        }
+        currentCrackWorker = worker
+        currentCrackCancellation = cancelRequested
+        tasks.execute(worker)
+    }
+
+    private fun runCrackJwtBruteForce(jwt: JwtFinding, algorithm: JwtAlgorithm) {
+        val candidates = try {
+            currentBruteForceCandidates()
+        } catch (e: Exception) {
+            setStatus("Brute-force settings are invalid: ${e.message}")
+            return
+        }
+        val threadCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        clearRecoveredPassword()
+        setStatus("Brute-forcing JWT secret against ${"%,d".format(candidates.totalCount)} candidates (${algorithm.label})...")
+        onCrackWorkerStarted(threadCount)
+        appendResult("--- Brute-forcing JWT secret (${algorithm.label}) over ${candidates.describe()} using $threadCount thread(s) ---")
+
+        var lastLoggedDecile = -1
+        val cancelRequested = AtomicBoolean(false)
+        val worker = object : SwingWorker<JwtCrackResult?, burp.hashid.crack.CrackProgress>() {
+            override fun doInBackground() = JwtCracker.crackBruteForceParallel(
+                jwt.signingInput, jwt.signatureBytes, listOf(algorithm), candidates,
+                threadCount = threadCount,
+                onProgress = { progress -> publish(progress) },
+                isCancelled = { cancelRequested.get() || isCancelled },
+            )
+
+            override fun process(chunks: MutableList<burp.hashid.crack.CrackProgress>) {
+                if (cancelRequested.get()) return
+                val progress = chunks.lastOrNull() ?: return
+                lastLoggedDecile = renderCrackProgress(progress, lastLoggedDecile)
+            }
+
+            override fun done() {
+                onCrackWorkerFinished()
+                if (cancelRequested.get() || isCancelled) {
+                    appendResult("--- Brute force halted by user ---")
+                    setStatus("Halted.")
+                    return
+                }
+                try {
+                    val result = get()
+                    if (result != null) {
+                        appendResult("CRACKED JWT secret with ${result.algorithm.label}: \"${result.secret}\" (candidate #${result.linesScanned})")
+                        showRecoveredPassword(result.secret)
+                    } else {
+                        appendResult("--- No match found among ${"%,d".format(candidates.totalCount)} brute-force candidates ---")
+                        setStatus("No match found.")
+                    }
+                } catch (_: CancellationException) {
+                    setStatus("Halted.")
+                } catch (e: ExecutionException) {
+                    reportWorkerFailure("JWT brute force", e.cause ?: e)
+                } catch (e: Exception) {
+                    reportWorkerFailure("JWT brute force", e)
                 }
             }
         }

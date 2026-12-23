@@ -281,4 +281,59 @@ class LocalWordlistCrackerTest {
         assertNotNull(result)
         assertEquals("password", result!!.plaintext)
     }
+
+    // --- Brute force --------------------------------------------------------
+
+    @Test
+    fun `crackBruteForce finds a short known password`() {
+        val target = LocalWordlistCracker.digestHex("hi", CrackAlgorithm.MD5)
+        val candidates = BruteForceCandidates("abcdefghijklmnopqrstuvwxyz", 1, 2)
+
+        val result = LocalWordlistCracker.crackBruteForce(target, listOf(CrackAlgorithm.MD5), candidates)
+
+        assertNotNull(result)
+        assertEquals("hi", result!!.plaintext)
+    }
+
+    @Test
+    fun `crackBruteForce returns null when the password is outside the length range`() {
+        val target = LocalWordlistCracker.digestHex("toolong", CrackAlgorithm.MD5)
+        val candidates = BruteForceCandidates("abcdefghijklmnopqrstuvwxyz", 1, 3)
+
+        val result = LocalWordlistCracker.crackBruteForce(target, listOf(CrackAlgorithm.MD5), candidates)
+
+        assertNull(result)
+    }
+
+    @Test
+    fun `crackBruteForceParallel finds a password near the end of a large space quickly`() {
+        // digits 0-9, length 1-6: 1,111,110 candidates - "999998" is near the very end.
+        val target = LocalWordlistCracker.digestHex("999998", CrackAlgorithm.MD5)
+        val candidates = BruteForceCandidates("0123456789", 1, 6)
+
+        val result = assertTimeoutPreemptively<CrackResult?>(Duration.ofSeconds(15)) {
+            LocalWordlistCracker.crackBruteForceParallel(target, listOf(CrackAlgorithm.MD5), candidates, threadCount = 8)
+        }
+
+        assertNotNull(result)
+        assertEquals("999998", result!!.plaintext)
+    }
+
+    @Test
+    fun `crackBruteForceParallel stays responsive to cancellation over a large space`() {
+        val target = LocalWordlistCracker.digestHex("not-in-the-space", CrackAlgorithm.MD5)
+        val candidates = BruteForceCandidates("0123456789", 1, 7)
+        val progressReports = AtomicInteger(0)
+
+        val result = assertTimeoutPreemptively<CrackResult?>(Duration.ofSeconds(15)) {
+            LocalWordlistCracker.crackBruteForceParallel(
+                target, listOf(CrackAlgorithm.MD5), candidates, threadCount = 8,
+                onProgress = { progressReports.incrementAndGet() },
+                isCancelled = { progressReports.get() > 2 },
+            )
+        }
+
+        assertNull(result)
+        assert(progressReports.get() > 0) { "expected at least one progress report before cancellation" }
+    }
 }

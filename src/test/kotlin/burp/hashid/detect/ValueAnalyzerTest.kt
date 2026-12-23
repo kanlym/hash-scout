@@ -256,4 +256,59 @@ class ValueAnalyzerTest {
         val result = ValueAnalyzer.analyze("just some ordinary sentence here")
         assertTrue(ValueAnalyzer.extractHashCandidates(result).isEmpty())
     }
+
+    // --- JWT ----------------------------------------------------------------
+
+    // The classic jwt.io example token, signed HS256 with secret "your-256-bit-secret".
+    private val sampleJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" +
+        ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ" +
+        ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+
+    @Test
+    fun `detects a JWT and decodes its header and payload`() {
+        val result = ValueAnalyzer.analyze(sampleJwt)
+        assertNotNull(result.jwt)
+        assertEquals("HS256", result.jwt!!.algorithm)
+        assertTrue(result.jwt!!.headerJson.contains("JWT"))
+        assertTrue(result.jwt!!.payloadJson.contains("John Doe"))
+        assertFalse(result.jwt!!.signatureIsEmpty)
+        assertEquals(sampleJwt.substringBeforeLast('.'), result.jwt!!.signingInput)
+    }
+
+    @Test
+    fun `a JWT is not also reported as a hash candidate or composite`() {
+        val result = ValueAnalyzer.analyze(sampleJwt)
+        assertTrue(result.hashCandidates.isEmpty())
+        assertNull(result.composite)
+    }
+
+    @Test
+    fun `extractJwts finds the JWT with the expected source label`() {
+        val result = ValueAnalyzer.analyze(sampleJwt)
+        val extracted = ValueAnalyzer.extractJwts(result, "selected value")
+        assertEquals(1, extracted.size)
+        assertEquals("selected value", extracted[0].source)
+    }
+
+    @Test
+    fun `an unsigned alg-none token is detected but has no signature`() {
+        val header = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"alg":"none"}""".toByteArray())
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"admin"}""".toByteArray())
+        val result = ValueAnalyzer.analyze("$header.$payload.")
+        assertNotNull(result.jwt)
+        assertEquals("none", result.jwt!!.algorithm)
+        assertTrue(result.jwt!!.signatureIsEmpty)
+    }
+
+    @Test
+    fun `a dot-delimited string whose first segment is not JSON is not mistaken for a JWT`() {
+        val result = ValueAnalyzer.analyze("not.json.here")
+        assertNull(result.jwt)
+    }
+
+    @Test
+    fun `an ordinary four-field composite value is unaffected by JWT detection`() {
+        val result = ValueAnalyzer.analyze("a:b:c:d")
+        assertNull(result.jwt)
+    }
 }
